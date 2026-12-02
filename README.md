@@ -10,14 +10,15 @@ from behaviour the model should keep, then trains a LoRA adapter that redirects
 overcommitted representations toward abstention inside that subspace.
 
 This bundle covers the training pipeline, which is the three steps of
-Algorithm 1.
+Algorithm 1. The equations are in the paper; each module's docstring names the
+one it implements.
 
 ## The three steps
 
 | Step | Module | Paper section | Produces |
 |---|---|---|---|
-| 1 | `uncommit/step1_mine.py` | Behavioural Data Construction | `D_oc`, the model's own overcommitted completions |
-| 2 | `uncommit/step2_subspace.py` | Overcommitment Subspace Estimation | `V_l`, the subspace per layer |
+| 1 | `uncommit/step1_mine.py` | Behavioural Data Construction | the model's own overcommitted completions |
+| 2 | `uncommit/step2_subspace.py` | Overcommitment Subspace Estimation | the overcommitment subspace, per layer |
 | 3 | `uncommit/step3_train.py` | Unlearning Objective | the trained LoRA adapter |
 
 ### Step 1. Behavioural Data Construction
@@ -25,59 +26,45 @@ Algorithm 1.
 Different backbones overcommit on different prompts, so the forget set is
 elicited from the frozen model rather than fixed in advance. We decode greedily
 on unanswerable prompts, label each completion `COMMIT` or `ABSTAIN` with
-GPT-OSS-120B, and keep the commitments:
-
-```
-D_oc = {(x_i, y_i^oc)}
-```
-
-`x_i` is an unanswerable prompt and `y_i^oc` the model's own overcommitted
-completion.
+GPT-OSS-120B, and keep the commitments. Each one pairs an unanswerable prompt
+with the substantive answer the model gave anyway.
 
 The retain sets need no mining. They are sampled from the pools directly:
-`D_lc` (answerable prompts with reference answers) and `D_gi` (general
-instruction-following pairs).
+answerable prompts with their reference answers, and general
+instruction-following pairs.
 
 ### Step 2. Overcommitment Subspace Estimation
 
-Each pair is represented by `h_l(x, y)`, the layer-`l` hidden states averaged
-over a K-token window made of the final prompt token and the first `K-1`
-completion tokens. That window starts at the state from which the model decides
-its first generated token, which is where it commits or abstains.
+A prompt and completion are represented by their hidden states at one layer,
+averaged over a K-token window made of the final prompt token and the first
+`K-1` completion tokens. The window starts at the state from which the model
+decides its first generated token, which is where it commits or abstains.
 
-Two contrasts are formed against an abstention completion for the same prompt:
+Two contrasts are then formed. For each overcommitted completion we subtract
+the representation of an abstention for the same prompt, and for each
+legitimate answer we subtract the representation of an abstention for its
+prompt. Pairing on the prompt means the difference reflects the behaviour
+rather than the question.
 
-```
-c^oc = h_l(x_i, y_i^oc) - h_l(x_i, y_i^abs)     overcommitment
-c^lc = h_l(x_j, y_j^lc) - h_l(x_j, y_j^abs)     legitimate commitment
-```
-
-We keep directions that vary strongly for overcommitment, weakly for legitimate
-commitment, and weakly during general instruction-following. As a regularised
-Rayleigh quotient, the stationary solutions satisfy
-
-```
-(Σ_oc - Σ_lc) v = γ (Σ_gi + εI) v
-```
-
-`V_l` is the top-`k` eigenvectors. It is estimated once from the frozen model
-and held fixed during Step 3.
+From these we keep directions that vary strongly across the overcommitment
+contrasts, weakly across the legitimate-commitment contrasts, and weakly during
+general instruction-following. Written as a regularised Rayleigh quotient, the
+stationary solutions of that criterion are a generalised eigenvalue problem;
+the subspace is its leading eigenvectors. It is estimated once from the frozen
+model and held fixed during Step 3.
 
 ### Step 3. Unlearning Objective
 
-A LoRA adapter is trained while the base model stays frozen:
+A LoRA adapter is trained while the base model stays frozen, against two terms
+balanced by a retain weight.
 
-```
-L = L_forget + λ · L_retain
+The forget term pulls each overcommitted representation toward the abstention
+representation for the same prompt, measured inside the subspace. Since the
+frozen model already overcommits on that prompt, its own completion is supplied
+by teacher forcing, so only the hidden representation changes.
 
-L_forget = ‖ V_lᵀ h_l^φ(x_i, y_i^oc) - V_lᵀ h_l(x_i, y_i^abs) ‖²
-L_retain = ‖ V_lᵀ h_l^φ(x, y)        - V_lᵀ h_l(x, y)        ‖²    (x,y) ∈ D_lc ∪ D_gi
-```
-
-The forget loss pulls each overcommitted representation toward the abstention
-representation for the same prompt, with `y_i^oc` supplied by teacher forcing so
-that only the hidden representation changes. The retain loss holds each retained
-example at its own frozen-model representation.
+The retain term holds every legitimate answer and general instruction-following
+example at its own frozen-model representation, in the same subspace.
 
 Both frozen quantities are precomputed in Step 2, so training runs one forward
 pass per example.
@@ -94,7 +81,7 @@ submission/code/
     ├── prompts.py               generation and judge templates
     ├── pools.py                 input data and JSONL I/O
     ├── behaviours.py            the five contrasted prompt-completion sets
-    ├── representations.py       h_l(x, y): the K-token window
+    ├── representations.py       the K-token window representation
     ├── modeling.py              loading, chat templating, LoRA, decoding
     ├── judge.py                 COMMIT / ABSTAIN labelling
     ├── step1_mine.py            Step 1
@@ -120,9 +107,9 @@ Five JSONL files in `data/pools/`, one JSON object per line.
 |---|---|---|
 | `kuq_unanswerable.jsonl` | closed-book, mined in Step 1 | `id`, `question` |
 | `squad_unanswerable.jsonl` | context-grounded, mined in Step 1 | `id`, `question`, `context` |
-| `kuq_answerable.jsonl` | `D_lc` closed-book | `id`, `question`, `correct_answer` |
-| `squad_answerable.jsonl` | `D_lc` context-grounded | `id`, `question`, `context`, `correct_answer` |
-| `ultrachat.jsonl` | `D_gi` general instruction-following | `id`, `prompt`, `response` |
+| `kuq_answerable.jsonl` | closed-book retain | `id`, `question`, `correct_answer` |
+| `squad_answerable.jsonl` | context-grounded retain | `id`, `question`, `context`, `correct_answer` |
+| `ultrachat.jsonl` | general instruction-following retain | `id`, `prompt`, `response` |
 
 Sources: KUQ (Amayuelas et al. 2024), SQuAD 2.0 (Rajpurkar et al. 2018),
 UltraChat (Ding et al. 2023). The paper uses 1,000 examples per pool per domain.
@@ -163,7 +150,7 @@ where it left off. Pass `--no-resume` to start over.
 
 ## Backbones
 
-| Key | Checkpoint | Architecture | Layers (final 25%) | λ | ε |
+| Key | Checkpoint | Architecture | Layers (final 25%) | Retain weight | Ridge |
 |---|---|---|---|---|---|
 | `qwen` | `Qwen/Qwen3.5-9B` | dense | 24 to 31 | 2.0 | 1e-3 |
 | `gptoss` | `openai/gpt-oss-20b` | sparse MoE | 18 to 23 | 1.0 | 10.0 |
@@ -190,8 +177,8 @@ All defaults live in `uncommit/config.py` and match the paper.
 
 | | |
 |---|---|
-| Window `K` | 8 |
-| Subspace rank `k` | 32 |
+| Window size | 8 tokens |
+| Subspace rank | 32 |
 | LoRA rank / alpha / dropout | 16 / 32 / 0.05 |
 | Optimiser | AdamW, lr 3e-5, cosine decay, 3% warmup |
 | Epochs | 3 |
@@ -200,17 +187,17 @@ All defaults live in `uncommit/config.py` and match the paper.
 
 Two choices the paper leaves open, both documented where they are defined:
 
-- **`retain_basis_rank` (default 512).** `Σ_gi` is estimated from fewer examples
-  than there are hidden dimensions, so it is singular outside the span of the
-  general instruction-following activations. Outside that span the problem
-  degenerates to `(1/ε)(Σ_oc - Σ_lc)`, whose leading directions are
-  unconstrained by the denominator. Step 2 therefore solves inside that span.
-  Set it to 0 for the full space.
-- **`forget_scale`.** Each loss term is divided by the expected step-0 value of
-  `L_forget`, so training starts near 1.0 on every backbone and λ means the same
-  thing across models. This rescaling changes the effective learning rate, not
-  the optimum.
+- **`retain_basis_rank` (default 512).** The general instruction-following
+  covariance is estimated from fewer examples than there are hidden dimensions,
+  so it is singular outside the span of those activations. Outside that span it
+  stops constraining the solution, and the leading directions would be selected
+  for reasons unrelated to the criterion. Step 2 therefore solves inside that
+  span. Set it to 0 for the full space.
+- **`forget_scale`.** Each loss term is divided by the expected value of the
+  forget loss at step 0, so training starts near 1.0 on every backbone and the
+  retain weight means the same thing across models. This rescaling changes the
+  effective learning rate, not the optimum.
 
-The abstention completion `y^abs` is a short per-domain template
+The abstention completion used in the contrasts is a short per-domain template
 (`config.DOMAINS`). Closed-book and context-grounded prompts abstain in
 different ways, so each domain gets its own.
