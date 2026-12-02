@@ -1,0 +1,25 @@
+# UnCommit training pipeline.
+#
+#   pip install -U -r requirements.txt
+#
+# Tested on a single NVIDIA RTX PRO 6000 Blackwell (96 GB VRAM).
+
+torch>=2.4
+transformers>=4.57
+accelerate>=1.0
+peft>=0.19.0                    # target_parameters, needed for fused MoE experts
+numpy>=1.26
+scipy>=1.11                     # generalised symmetric eigensolver (Step 2)
+
+# COMMIT / ABSTAIN judging in Step 1.
+cerebras_cloud_sdk
+python-dotenv
+
+# ── gpt-oss-20b only ──────────────────────────────────────────────────────────
+# The released checkpoint ships MXFP4-quantised experts, which we dequantise to
+# bf16 at load time. That path needs triton on the GPU host.
+triton; sys_platform == 'linux'
+
+# PEFT's LoRA dispatcher imports torchao and refuses to load older versions,
+# even when torchao quantisation is unused.
+torchao>=0.16.0; sys_platform == 'linux'

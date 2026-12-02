@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Step outputs. Input pools under data/pools/ are tracked.
+data/step1_behavioural/
+data/step2_subspace/
+data/step3_adapters/
+.DS_Store
