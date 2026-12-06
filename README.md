@@ -3,6 +3,8 @@
 Reference implementation of **UnCommit: Unlearning Overcommitment to Reduce
 Hallucinations in Large Language Models**.
 
+Full paper: https://arxiv.org/abs/2612.03002
+
 *Overcommitment* is the tendency to produce a substantive answer when nothing
 justifies one. UnCommit treats it as a behavioural pattern to be unlearned: it
 estimates a low-dimensional subspace where overcommitment is distinguishable
